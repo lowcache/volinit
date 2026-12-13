@@ -1,143 +1,58 @@
-# ⛧ volinit
+# volinit
 
-![volinit banner — LowCache chip art rendered in a terminal](assets/volinitscreenshot.png)
+The volnix terminal admin panel. Every new shell opens on a short wireframe loader;
+any key dissolves it into a row of category tiles. Pick a category, drill into its
+submenu, and land on an endpoint: the panel closes and your shell runs the command.
 
-> LowCache, High Throughput
+Monochrome, brutalist, neo-futurist. Wireframes render as real pixels in kitty
+(graphics protocol) and fall back to braille everywhere else.
 
-`volinit` is a terminal session identity engine written in Nim. Unlike traditional
-"fetch" tools, the ASCII art is the product: it renders a branded chip badge, adapts
-its layout to the terminal, and keeps telemetry deliberately minimal. Single binary,
-~3 ms startup, no runtime dependencies.
+## Categories
 
-## ⚡ Features
+| Tile | Leads to |
+|---|---|
+| NETWORK | `cd ~/Code/lowcache-git/thePanhandler && make` |
+| SYSTEM | S.M.A.R.T. (`sudo smartctl -a`, per disk) · systemd failed units · `htop` |
+| CODE | REPO: pick a repo under `~/Code`, then `lazygit` · GIT: `gh skill search`, `ssh-add` |
+| AI | claude · muse · codex · opencode · antigravity · nodecode · ollama models · Open WebUI |
+| POWER | reboot · shutdown · logout (each behind a confirm) |
+| NIX | `cd ~/.nix-config && make` · `nix search nixpkgs` · `nix-shell -p` |
+| TERM | straight to the prompt |
 
-- **Responsive layouts**: split-panel (≥160 cols), hero (100–159), compact (60–99),
-  monogram (<60) — selected automatically, art degrades gracefully when it doesn't fit.
-- **TrueColor themes**: `chip-green` (default), `synthwave`, `mono`, plus user theme
-  packs with their own art and palettes.
-- **Runtime config**: optional config file, env vars, and CLI flags — with compiled-in
-  defaults, so no config means the classic output.
-- **Volnix welcome**: a centered, responsive wormhole animation (ported from
-  [ttfx-rs](https://github.com/louzt/ttfx-rs)) assembles the `Volnix` wordmark, then a
-  status ticker scrolls beneath it (host, kernel, uptime, NixOS generation, flake
-  revision, IP, anon-mode, net-gate, tor, phone-agent) until any key is pressed.
-- **Pipe-safe**: `volinit | cat` emits plain `key: value` text, no escape codes.
-- **Export & generate**: render the banner to ANSI/SVG files; build theme packs from
-  any image via `jp2a`/`chafa`/`img2txt`.
-- **Nix-native**: fully Flake-enabled.
+## Keys
 
-## 🚀 Quick Start
+`←` `→` select · `⏎` / `↓` engage · `↑` / `⌫` back · `ESC` abort to shell at any level ·
+`1`–`9` jump. Mouse: hover selects, click engages, click a collapsed sliver to jump.
 
-```bash
-nix run github:lowcache/volinit
-```
+## Install
 
-## 🛠️ Installation (NixOS Flake)
-
-1. Add it to your `flake.nix` inputs:
-
-```nix
-inputs.volinit.url = "github:lowcache/volinit";
-```
-
-2. Add the package to your `home-manager` or system packages:
-
-```nix
-environment.systemPackages = [
-  inputs.volinit.packages.${system}.default
-];
-```
-
-3. Trigger it from your shell init:
-
-```bash
-# Bash / Zsh — ~/.bashrc or ~/.zshrc
-if [[ $- == *i* ]]; then volinit; fi
-```
+Flake input, then in fish:
 
 ```fish
-# Fish — ~/.config/fish/config.fish
-if status is-interactive; volinit; end
+volinit init fish | source   # defines the `volinit` wrapper
+volinit                      # run it (e.g. from interactive shell init)
 ```
 
-```nu
-# Nushell — $nu.config-path
-if (is-terminal --stdout) { volinit }
-```
-
-```sh
-# POSIX sh — ~/.profile
-case $- in *i*) volinit ;; esac
-```
-
-## 🧰 Usage
+The wrapper is what lets an endpoint change your shell's directory: the panel writes
+the chosen directory and command to a handoff file, and the wrapper `cd`s and runs it.
+Without the wrapper, `volinit` runs the endpoint itself as a child process.
 
 ```
-volinit [options]
-  --mode=MODE      auto | split-panel | hero | compact | monogram
-  --theme=THEME    built-in or user theme pack name
-  --animate        scanline reveal (auto-disabled in tmux/screen/pipes)
-  --demo           render every mode × theme combination
-  --list-themes    list built-in and user themes
-  --version / --help
-
-volinit export --format <ansi|svg> [--output PATH] [--theme=NAME]
-volinit generate --from-image PATH [--output NAME]
+volinit [--no-intro] [--gfx auto|kitty|braille] [--handoff FILE]
 ```
 
-## 🎨 Configuration
+`VOLINIT_NO_INTRO=1` skips the loader; `VOLINIT_GFX` sets the renderer.
 
-Configuration is optional — with no config file and no flags the output is identical
-to the classic compiled-in banner. Precedence (highest wins):
+## Build
 
-1. CLI flags
-2. Environment: `VOLINIT_MODE`, `VOLINIT_THEME`, `VOLINIT_ANIMATE`
-3. `~/.config/volinit/config.toml` (user)
-4. `/etc/volinit/config.toml` (system)
-5. Compiled defaults
-
-```toml
-# ~/.config/volinit/config.toml
-# Note: parsed with Nim's std/parsecfg — INI-style [section] key = "value".
-# Simple keys as shown work; full TOML (arrays, nested tables) is not supported.
-
-[display]
-mode = "auto"          # auto | split-panel | hero | compact | monogram
-theme = "chip-green"   # chip-green | synthwave | mono | <user pack>
-animate = false
-
-[identity]
-handle = "@lowcache"
-tagline = "LowCache, High Throughput"
-wordmark = "LowCache"  # shown when the terminal is too narrow for art/figlet
-user = ""              # empty = auto-detect
-
-[metadata]
-show_os = true
-show_git = false       # parses .git/HEAD of the cwd, no subprocess
-show_battery = false
+```
+nix build            # ./result/bin/volinit, tests run in the build
+nix develop          # cargo, rustc, clippy, rustfmt, rust-analyzer
+cargo test
 ```
 
-Malformed or missing config files fall through to defaults — the banner never fails
-to render.
-
-### Theme packs
-
-User themes live in `~/.config/volinit/themes/<name>/` with a `pack.toml`,
-`palette.toml`, and optional `art/{hero,compact,monogram}.txt`. Built-in theme names
-cannot be shadowed by user packs. See [THEMES.md](THEMES.md) for the format and
-[CONTRIBUTING.md](CONTRIBUTING.md) to submit one. Generate a pack from any image:
-
-```bash
-volinit generate --from-image ~/Pictures/logo.png --output my-logo
-volinit --theme=my-logo
-```
-
-### Built-in art
-
-The default chip badge is embedded at compile time (`assets/lowcacheascii`, 46×92,
-plus a 14×28 small render for narrow terminals). Changing the built-in art means
-editing those assets and rebuilding the derivation.
+Headless frame review: `cargo test snapshot -- --ignored` writes cell dumps to
+`target/snap/`; `scripts/snap2png.py FONT.ttf target/snap` paints them to PNG.
 
 ---
 

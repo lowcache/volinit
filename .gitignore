@@ -1,4 +1,5 @@
-trace.log
+target/
 result
-.go/
 .direnv/
+trace.log
+.go/

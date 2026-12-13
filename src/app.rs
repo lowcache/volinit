@@ -1,0 +1,454 @@
+//! Screen state, navigation, and transitions.
+use crate::action::Action;
+use crate::menu::{self, Kind, Node, Prompt};
+use crate::sources;
+use crate::status::{self, Status};
+use crate::wire::{mesh::Mesh, shapes};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::layout::Rect;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tachyonfx::{fx, EffectManager, Interpolation};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Screen {
+    Intro,
+    Panel,
+}
+
+pub struct Level {
+    pub title: String,
+    pub items: Vec<Node>,
+    pub sel: usize,
+    pub scroll: usize,
+}
+
+pub enum Modal {
+    Input { prompt: Prompt, input: String, cands: Vec<String>, shown: Vec<String>, sel: Option<usize>, err: Option<(&'static str, Instant)> },
+    Confirm { action: Action, text: String, yes: bool },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Run(Action),
+    Shell,
+}
+
+enum Pending {
+    ToPanel,
+    Finish(Outcome),
+}
+
+/// A tile is addressed by (stack level, item index); root categories are level 0.
+pub type TileId = (usize, usize);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Item(usize),
+    Sliver(TileId),
+    Cand(usize),
+    Yes,
+    No,
+}
+
+/// Animated tile rectangle in fractional cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Anim {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Anim {
+    pub fn of(r: Rect) -> Self {
+        Self { x: r.x as f32, y: r.y as f32, w: r.width as f32, h: r.height as f32 }
+    }
+    pub fn toward(&mut self, to: Anim, k: f32) {
+        self.x += (to.x - self.x) * k;
+        self.y += (to.y - self.y) * k;
+        self.w += (to.w - self.w) * k;
+        self.h += (to.h - self.h) * k;
+    }
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x.round().max(0.0) as u16, self.y.round().max(0.0) as u16, self.w.round().max(0.0) as u16, self.h.round().max(0.0) as u16)
+    }
+}
+
+/// A tile of a level being left, folding back into its parent.
+pub struct Ghost {
+    pub a: Anim,
+    pub to: Anim,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Areas {
+    pub full: Rect,
+}
+
+pub struct App {
+    pub screen: Screen,
+    pub t0: Instant,
+    pub stack: Vec<Level>,
+    pub modal: Option<Modal>,
+    pub fx: EffectManager<u8>,
+    pending: Option<Pending>,
+    pub outcome: Option<Outcome>,
+    pub status: Arc<Mutex<Status>>,
+    pub hits: Vec<(Rect, Hit)>,
+    pub meshes: HashMap<&'static str, Mesh>,
+    /// When the selection last changed (drives grow / reveal animations).
+    pub sel_t: Instant,
+    pub areas: Areas,
+    /// Some(cell px) when drawing through the kitty graphics protocol.
+    pub cell_px: Option<(u16, u16)>,
+    pub image: Option<crate::ui::Img>,
+    pub tiles: HashMap<TileId, Anim>,
+    pub ghosts: Vec<Ghost>,
+    pub last_draw: Option<Instant>,
+}
+
+impl App {
+    pub fn new(intro: bool, cell_px: Option<(u16, u16)>) -> Self {
+        let meshes = shapes::NAMES.iter().filter_map(|n| shapes::by_name(n).map(|m| (*n, m))).collect();
+        let mut app = Self {
+            screen: if intro { Screen::Intro } else { Screen::Panel },
+            t0: Instant::now(),
+            stack: vec![Level { title: "ROOT".into(), items: menu::root(), sel: 0, scroll: 0 }],
+            modal: None,
+            fx: EffectManager::default(),
+            pending: None,
+            outcome: None,
+            status: status::spawn(),
+            hits: vec![],
+            meshes,
+            sel_t: Instant::now(),
+            areas: Areas::default(),
+            cell_px,
+            image: None,
+            tiles: HashMap::new(),
+            ghosts: vec![],
+            last_draw: None,
+        };
+        if !intro {
+            app.fx.add_effect(fx::coalesce((700, Interpolation::QuadOut)));
+        }
+        app
+    }
+
+    pub fn t(&self) -> f32 {
+        self.t0.elapsed().as_secs_f32()
+    }
+    pub fn level(&self) -> &Level {
+        self.stack.last().expect("root level")
+    }
+    fn level_mut(&mut self) -> &mut Level {
+        self.stack.last_mut().expect("root level")
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Shape of the root category currently open or selected.
+    pub fn root_shape(&self) -> &'static str {
+        let r = &self.stack[0];
+        r.items.get(r.sel).map_or("globe", |n| n.shape)
+    }
+
+    /// Called after effects run each frame: applies a staged transition once its effect ends.
+    pub fn settle(&mut self) {
+        if self.fx.is_running() {
+            return;
+        }
+        match self.pending.take() {
+            Some(Pending::ToPanel) => {
+                self.screen = Screen::Panel;
+                self.sel_t = Instant::now();
+                self.fx.add_effect(fx::coalesce((650, Interpolation::QuadOut)).with_area(self.areas.full));
+            }
+            Some(Pending::Finish(o)) => self.outcome = Some(o),
+            None => {}
+        }
+    }
+
+    fn finish(&mut self, o: Outcome) {
+        self.modal = None;
+        self.fx.add_effect(fx::dissolve((380, Interpolation::QuadIn)).with_area(self.areas.full));
+        self.pending = Some(Pending::Finish(o));
+    }
+
+    pub fn on_event(&mut self, ev: Event) {
+        if let Event::Key(k) = &ev {
+            if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                self.outcome = Some(Outcome::Shell);
+                return;
+            }
+        }
+        if self.busy() {
+            return;
+        }
+        match self.screen {
+            Screen::Intro => {
+                let go = match &ev {
+                    Event::Key(k) => k.kind == KeyEventKind::Press,
+                    Event::Mouse(m) => matches!(m.kind, MouseEventKind::Down(_)),
+                    _ => false,
+                };
+                if go {
+                    self.fx.add_effect(fx::dissolve((600, Interpolation::QuadIn)).with_area(self.areas.full));
+                    self.pending = Some(Pending::ToPanel);
+                }
+            }
+            Screen::Panel => {
+                if self.modal.is_some() {
+                    self.modal_event(ev);
+                } else {
+                    self.panel_event(ev);
+                }
+            }
+        }
+    }
+
+    fn panel_event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(KeyEvent { code, kind: KeyEventKind::Press, .. }) => match code {
+                KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => self.step(-1),
+                KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.step(1),
+                KeyCode::Enter | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ') => self.engage(),
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Backspace => self.back(),
+                KeyCode::Esc | KeyCode::Char('q') => self.finish(Outcome::Shell),
+                KeyCode::Char(c @ '1'..='9') => {
+                    let i = c as usize - '1' as usize;
+                    if let Some(&j) = self.selectable().get(i) {
+                        self.select(j);
+                        self.engage();
+                    }
+                }
+                _ => {}
+            },
+            Event::Mouse(m) => {
+                let hit = self.hit_at(m.column, m.row);
+                match m.kind {
+                    MouseEventKind::Moved => {
+                        if let Some(Hit::Item(i)) = hit {
+                            self.select(i);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => match hit {
+                        Some(Hit::Item(i)) => {
+                            self.select(i);
+                            self.engage();
+                        }
+                        Some(Hit::Sliver(id)) => self.jump(id),
+                        _ => {}
+                    },
+                    MouseEventKind::Down(MouseButton::Right) => self.back(),
+                    MouseEventKind::ScrollUp => self.step(-1),
+                    MouseEventKind::ScrollDown => self.step(1),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
+        self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height).map(|(_, h)| *h)
+    }
+
+    fn selectable(&self) -> Vec<usize> {
+        self.level().items.iter().enumerate().filter(|(_, n)| n.selectable()).map(|(i, _)| i).collect()
+    }
+
+    fn select(&mut self, i: usize) {
+        let l = self.level_mut();
+        if i < l.items.len() && l.items[i].selectable() && l.sel != i {
+            l.sel = i;
+            self.sel_t = Instant::now();
+        }
+    }
+
+    fn step(&mut self, d: isize) {
+        let sel = self.selectable();
+        if sel.is_empty() {
+            return;
+        }
+        let cur = sel.iter().position(|&i| i == self.level().sel).unwrap_or(0) as isize;
+        let n = sel.len() as isize;
+        self.select(sel[((cur + d).rem_euclid(n)) as usize]);
+    }
+
+    /// Pops back to `depth` levels, folding the abandoned level's tiles into its parent.
+    fn truncate(&mut self, depth: usize) {
+        if depth == 0 || self.stack.len() <= depth {
+            return;
+        }
+        let top = self.stack.len() - 1;
+        let open = (top - 1, self.stack[top - 1].sel);
+        if let Some(to) = self.tiles.get(&open).map(|a| Anim { x: a.x + a.w, w: 0.0, ..*a }) {
+            for i in 0..self.stack[top].items.len() {
+                if let Some(a) = self.tiles.remove(&(top, i)) {
+                    self.ghosts.push(Ghost { a, to });
+                }
+            }
+        }
+        self.stack.truncate(depth);
+        self.sel_t = Instant::now();
+    }
+
+    fn back(&mut self) {
+        if self.stack.len() > 1 {
+            let d = self.stack.len() - 1;
+            self.truncate(d);
+        }
+    }
+
+    /// Sliver click: an ancestor on the open path reopens its level; a root sibling opens directly.
+    pub fn jump(&mut self, (k, i): TileId) {
+        if k + 1 < self.stack.len() && self.stack[k].sel == i {
+            self.truncate(k + 2);
+            return;
+        }
+        if k == 0 && i < self.stack[0].items.len() {
+            self.truncate(1);
+            self.stack[0].sel = i;
+            self.sel_t = Instant::now();
+            if matches!(self.stack[0].items[i].kind, Kind::Menu(_) | Kind::Dynamic(_)) {
+                self.engage();
+            }
+        }
+    }
+
+    fn engage(&mut self) {
+        let l = self.level();
+        let Some(node) = l.items.get(l.sel).cloned() else { return };
+        let children = match node.kind {
+            Kind::Menu(c) => Some(c),
+            Kind::Dynamic(src) => Some(sources::expand(&src)),
+            Kind::Ask(p) => {
+                let cands = if p == Prompt::Repo { sources::repo_candidates() } else { vec![] };
+                let shown = sources::filter(&cands, "");
+                self.modal = Some(Modal::Input { prompt: p, input: String::new(), cands, shown, sel: None, err: None });
+                None
+            }
+            Kind::Run(a) => {
+                if let Some(text) = a.confirm.clone() {
+                    self.modal = Some(Modal::Confirm { action: a, text, yes: false });
+                } else {
+                    self.finish(Outcome::Run(a));
+                }
+                None
+            }
+            Kind::Exit => {
+                self.finish(Outcome::Shell);
+                None
+            }
+            Kind::Back => {
+                self.back();
+                None
+            }
+            Kind::Note => None,
+        };
+        if let Some(mut items) = children {
+            items.push(Node::new("BACK", "previous level", "", Kind::Back));
+            items.push(Node::new("EXIT", "drop to shell", "", Kind::Exit));
+            let sel = items.iter().position(Node::selectable).unwrap_or(0);
+            self.stack.push(Level { title: node.label.clone(), items, sel, scroll: 0 });
+            self.sel_t = Instant::now();
+        }
+    }
+
+    fn modal_event(&mut self, ev: Event) {
+        let click = match &ev {
+            Event::Mouse(m) if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) => self.hit_at(m.column, m.row),
+            _ => None,
+        };
+        let Some(modal) = self.modal.as_mut() else { return };
+        let mut done: Option<Outcome> = None;
+        let mut close = false;
+        match modal {
+            Modal::Confirm { action, yes, .. } => match ev {
+                Event::Key(KeyEvent { code, kind: KeyEventKind::Press, .. }) => match code {
+                    KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Char('h') | KeyCode::Char('l') => *yes = !*yes,
+                    KeyCode::Char('y') => done = Some(Outcome::Run(action.clone())),
+                    KeyCode::Char('n') | KeyCode::Backspace => close = true,
+                    KeyCode::Enter => {
+                        if *yes {
+                            done = Some(Outcome::Run(action.clone()));
+                        } else {
+                            close = true;
+                        }
+                    }
+                    KeyCode::Esc => done = Some(Outcome::Shell),
+                    _ => {}
+                },
+                Event::Mouse(_) => match click {
+                    Some(Hit::Yes) => done = Some(Outcome::Run(action.clone())),
+                    Some(Hit::No) => close = true,
+                    _ => {}
+                },
+                _ => {}
+            },
+            Modal::Input { prompt, input, cands, shown, sel, err } => {
+                let mut refilter = false;
+                let mut submit: Option<String> = None;
+                match ev {
+                    Event::Key(KeyEvent { code, kind: KeyEventKind::Press, modifiers, .. }) => match code {
+                        KeyCode::Esc => done = Some(Outcome::Shell),
+                        KeyCode::Backspace if input.is_empty() => close = true,
+                        KeyCode::Backspace => {
+                            input.pop();
+                            refilter = true;
+                        }
+                        KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                            input.clear();
+                            refilter = true;
+                        }
+                        KeyCode::Char(c) => {
+                            input.push(c);
+                            refilter = true;
+                        }
+                        KeyCode::Down if !shown.is_empty() => *sel = Some(sel.map_or(0, |s| (s + 1).min(shown.len() - 1))),
+                        KeyCode::Up => *sel = sel.and_then(|s| s.checked_sub(1)),
+                        KeyCode::Tab => {
+                            if let Some(c) = sel.and_then(|s| shown.get(s)).or(shown.first()) {
+                                *input = c.clone();
+                                refilter = true;
+                            }
+                        }
+                        KeyCode::Enter => submit = Some(sel.and_then(|s| shown.get(s).cloned()).unwrap_or_else(|| input.clone())),
+                        _ => {}
+                    },
+                    Event::Mouse(_) => {
+                        if let Some(Hit::Cand(i)) = click {
+                            submit = shown.get(i).cloned();
+                        }
+                    }
+                    _ => {}
+                }
+                if refilter {
+                    *shown = sources::filter(cands, input);
+                    *sel = None;
+                    *err = None;
+                }
+                if let Some(text) = submit {
+                    match sources::prompt_action(*prompt, &text) {
+                        Ok(a) => done = Some(Outcome::Run(a)),
+                        Err(msg) => {
+                            *err = Some((msg, Instant::now()));
+                            *input = text;
+                            *shown = sources::filter(cands, input);
+                            *sel = None;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(o) = done {
+            self.finish(o);
+        } else if close {
+            self.modal = None;
+        }
+    }
+}
