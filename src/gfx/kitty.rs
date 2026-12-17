@@ -37,19 +37,20 @@ impl Pixels {
         self.rgb()
     }
 
-    /// Bone ink with alpha = luminance: empty pixels stay transparent over cell backgrounds.
+    /// Theme ink with alpha = luminance: empty pixels stay transparent over cell backgrounds.
     fn rgba(&self) -> Vec<u8> {
-        self.lum.iter().flat_map(|&l| [255, 240, 216, (l.clamp(0.0, 1.0).powf(0.8) * 255.0) as u8]).collect()
+        let ratatui::style::Color::Rgb(r, g, b) = crate::theme::colors().fg else { unreachable!() };
+        self.lum.iter().flat_map(|&l| [r, g, b, (l.clamp(0.0, 1.0).powf(0.8) * 255.0) as u8]).collect()
     }
 
     #[cfg(test)]
     fn rgb(&self) -> Vec<u8> {
-        // gamma-ish lift so faint far edges stay visible on black
+        let ratatui::style::Color::Rgb(r, g, b) = crate::theme::colors().fg else { unreachable!() };
         self.lum
             .iter()
             .flat_map(|&l| {
                 let v = l.clamp(0.0, 1.0).powf(0.8);
-                [255., 240., 216.].map(|c| (c * v) as u8)
+                [r, g, b].map(|c| (c as f32 * v) as u8)
             })
             .collect()
     }

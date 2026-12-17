@@ -8,7 +8,7 @@ use crate::wire::mesh::Mesh;
 use std::collections::HashSet;
 use std::time::Instant;
 use crate::sources;
-use crate::theme::{self, BG, FG, G2, G3, FIRE, SURFACE};
+use crate::theme::{self, colors};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -174,12 +174,12 @@ fn loader(buf: &mut Buffer, r: Rect, app: &mut App) {
             let age = t - 0.78 * x as f32 / a.width as f32 - 0.002 * seed as f32;
             let (ch, color) = if age < 0.0 {
                 let i = (seed + (t * 13.0) as u32) as usize;
-                (['·', ' ', '░', ' ', '/', ' '][i % 6], G3)
+                (['·', ' ', '░', ' ', '/', ' '][i % 6], colors().line)
             } else if age < 0.15 {
-                ('▓', theme::blend(FIRE, FG, age / 0.15))
+                ('▓', theme::blend(colors().accent, colors().fg, age / 0.15))
             } else {
-                let base = theme::blend(FG, FIRE, y as f32 / a.height as f32);
-                (glyph, theme::blend(FG, base, ease_out((age - 0.15) / 0.42)))
+                let base = theme::blend(colors().fg, colors().accent, y as f32 / a.height as f32);
+                (glyph, theme::blend(colors().fg, base, ease_out((age - 0.15) / 0.42)))
             };
             buf[(a.x + x, a.y + y)].set_char(ch).set_fg(color);
         }
@@ -189,7 +189,7 @@ fn loader(buf: &mut Buffer, r: Rect, app: &mut App) {
     let count = (ease_out((t - 0.55) / 0.65) * tag.len() as f32) as u16;
     put(buf, x, a.y - 2, tag, theme::mid(), count);
     let prompt = "[ PRESS ANY KEY ]";
-    put(buf, a.x + (a.width - prompt.len() as u16) / 2, a.bottom() + 2, prompt, theme::bold().fg(FIRE), a.width);
+    put(buf, a.x + (a.width - prompt.len() as u16) / 2, a.bottom() + 2, prompt, theme::bold().fg(colors().accent), a.width);
 }
 
 // ── panel ────────────────────────────────────────────────────────────────
@@ -373,7 +373,7 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
     });
 
     for g in &app.ghosts {
-        frame(buf, g.a.rect(), Style::new().fg(G3).bg(BG));
+        frame(buf, g.a.rect(), Style::new().fg(colors().line).bg(colors().bg));
     }
     let mut hits = Vec::new();
     for s in &specs {
@@ -389,7 +389,7 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
                 hits.push((Rect::new(a.x, a.y, a.width, a.height + 1), Hit::Item(s.id.1)));
             }
             TileKind::Open => {
-                frame2(buf, a, theme::ink().fg(FIRE));
+                frame2(buf, a, theme::ink().fg(colors().accent));
                 put(buf, a.x + 2, a.y, &format!(" {:02} ", app.stack[0].sel + 1), theme::inv(), 4);
                 let label = format!("▾ {}", node.label);
                 put(buf, a.x, a.y + a.height, &label, theme::bold(), a.width + 6);
@@ -397,7 +397,7 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
             }
             TileKind::Sliver => {
                 let on_path = s.id.0 + 1 < depth && app.stack[s.id.0].sel == s.id.1;
-                let st = if on_path { theme::mid() } else { Style::new().fg(G2).bg(BG) };
+                let st = if on_path { theme::mid() } else { Style::new().fg(colors().dim).bg(colors().bg) };
                 frame(buf, a, st);
                 let num = if s.id.0 == 0 { format!("{:02}", s.id.1 + 1) } else { "··".into() };
                 let mid = a.y + a.height / 2;
@@ -405,7 +405,7 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
                 let tag = if s.id.0 != 0 { &node.label } else if a.width < 5 {
                     ["NW", "SY", "CD", "AI", "PW", "NX", "TM"][s.id.1]
                 } else { ROOT_TAGS[s.id.1] };
-                let accent = if on_path { FIRE } else { FG };
+                let accent = if on_path { colors().accent } else { colors().fg };
                 put(buf, a.x + 1, mid, tag, theme::bold().fg(accent), a.width - 2);
                 hits.push((a, Hit::Sliver(s.id)));
             }
@@ -441,8 +441,8 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
 
     if app.modal.is_some() {
         for cell in &mut buf.content {
-            cell.fg = theme::blend(cell.fg, BG, 0.72 * shade);
-            cell.bg = theme::blend(cell.bg, BG, 0.86 * shade);
+            cell.fg = theme::blend(cell.fg, colors().bg, 0.72 * shade);
+            cell.bg = theme::blend(cell.bg, colors().bg, 0.86 * shade);
         }
     }
     footer(buf, Rect::new(r.x, r.bottom() - 2, r.width, 2), app);
@@ -453,8 +453,8 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
             for y in m.y..m.bottom() {
                 for x in m.x..m.right() {
                     let c = &mut buf[(x,y)];
-                    c.fg = theme::blend(BG, c.fg, 0.5 + 0.5 * shade);
-                    c.bg = theme::blend(BG, c.bg, 0.5 + 0.5 * shade);
+                    c.fg = theme::blend(colors().bg, c.fg, 0.5 + 0.5 * shade);
+                    c.bg = theme::blend(colors().bg, c.bg, 0.5 + 0.5 * shade);
                 }
             }
         }
@@ -472,8 +472,8 @@ fn ignite(buf: &mut Buffer, a: Rect, progress: f32, direction: i8) {
         for (dx, dy) in [(i.min(a.width - 1), i.saturating_sub(a.width - 1)),
                          (i.saturating_sub(a.height - 1), i.min(a.height - 1))] {
             let x = if direction < 0 { a.right() - 1 - dx } else { a.x + dx };
-            if let Some(c) = buf.cell_mut((x, a.y + dy)) && c.bg == BG {
-                c.set_fg(theme::blend(FG, FIRE, d / 5.0));
+            if let Some(c) = buf.cell_mut((x, a.y + dy)) && c.bg == colors().bg {
+                c.set_fg(theme::blend(colors().fg, colors().accent, d / 5.0));
             }
         }
     }
@@ -498,9 +498,9 @@ fn frame2(buf: &mut Buffer, r: Rect, st: Style) {
 
 fn cat_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
     if sel {
-        frame2(buf, r, theme::ink().fg(FIRE));
+        frame2(buf, r, theme::ink().fg(colors().accent));
     } else {
-        frame(buf, r, Style::new().fg(G2).bg(BG));
+        frame(buf, r, Style::new().fg(colors().dim).bg(colors().bg));
     }
     put(buf, r.x + 2, r.y, &format!("{:02}", i + 1), if sel { theme::inv() } else { theme::mid() }, 2);
     let label: String = n.label.chars().take(r.width as usize).collect();
@@ -516,16 +516,16 @@ fn cat_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
 
 fn text_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
     if !n.selectable() {
-        frame(buf, r, Style::new().fg(G3).bg(BG));
+        frame(buf, r, Style::new().fg(colors().line).bg(colors().bg));
         put(buf, r.x + 2, r.y + r.height / 2, &n.label, theme::dim(), r.width.saturating_sub(4));
         return;
     }
     let (edge, text, soft) = if sel {
-        let active = theme::bold().bg(SURFACE);
+        let active = theme::bold().bg(colors().surface);
         fill(buf, r, active);
-        (theme::ink().fg(FIRE), active, theme::mid().bg(SURFACE))
+        (theme::ink().fg(colors().accent), active, theme::mid().bg(colors().surface))
     } else {
-        (Style::new().fg(G2).bg(BG), theme::bold(), theme::dim())
+        (Style::new().fg(colors().dim).bg(colors().bg), theme::bold(), theme::dim())
     };
     frame(buf, r, edge);
     let label = match n.kind {
@@ -590,20 +590,20 @@ fn header(buf: &mut Buffer, r: Rect, app: &App) {
     let w1 = line1.chars().count() as u16;
     let w2 = line2.chars().count() as u16;
     let title = if r.width < 100 { "VOLNIX" } else { "VOLNIX // ADMIN.PANEL" };
-    font::draw_braille(buf, r.x + 1, r.y, title, FG, BG);
+    font::draw_braille(buf, r.x + 1, r.y, title, colors().fg, colors().bg);
     if r.width > w1.max(w2) + (font::bitmap(title)[0].len() as u16).div_ceil(2) + 4 {
         put(buf, r.x + r.width - 1 - w1, r.y, &line1, theme::mid(), w1);
         let st = if matches!(s.failed, Some((a, b)) if a + b > 0) { theme::warning() } else { theme::dim() };
         put(buf, r.x + r.width - 1 - w2, r.y + 1, &line2, st, w2);
     }
-    hline(buf, r.x, r.y + 2, r.width, '─', Style::new().fg(G3).bg(BG));
+    hline(buf, r.x, r.y + 2, r.width, '─', Style::new().fg(colors().line).bg(colors().bg));
     for x in (r.x..r.x + r.width).step_by(12) {
-        put(buf, x, r.y + 2, "┬", Style::new().fg(G2).bg(BG), 1);
+        put(buf, x, r.y + 2, "┬", Style::new().fg(colors().dim).bg(colors().bg), 1);
     }
 }
 
 fn footer(buf: &mut Buffer, r: Rect, app: &App) {
-    hline(buf, r.x, r.y, r.width, '─', Style::new().fg(G3).bg(BG));
+    hline(buf, r.x, r.y, r.width, '─', Style::new().fg(colors().line).bg(colors().bg));
     let hints: &[(&str, &str)] = if matches!(app.modal, Some(Modal::Input { .. })) {
         &[("TYPE", "INPUT"), ("TAB", "COMPLETE"), ("⏎", "ENGAGE"), ("⌫", "CLOSE"), ("ESC", "ABORT → SHELL")]
     } else if app.modal.is_some() {
@@ -656,7 +656,7 @@ fn modal(buf: &mut Buffer, full: Rect, app: &mut App) -> Rect {
             let skip = field.chars().count().saturating_sub(fw as usize);
             let shown_field: String = field.chars().skip(skip).collect();
             put(buf, r.x + 3, r.y + 3, &shown_field, theme::bold(), fw);
-            hline(buf, r.x + 3, r.y + 4, fw, '‾', Style::new().fg(G2).bg(BG));
+            hline(buf, r.x + 3, r.y + 4, fw, '‾', Style::new().fg(colors().dim).bg(colors().bg));
             let mut y = r.y + 5;
             for (i, c) in shown.iter().take(8).enumerate() {
                 let st = if *sel == Some(i) { theme::inv() } else { theme::mid() };

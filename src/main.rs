@@ -92,8 +92,14 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, intro: bool, cell_px: Option<
     let mut app = App::new(intro, cell_px);
     let palette = theme::Palette::detect();
     let (mut shown, mut seq, mut sent) = (false, 0u64, Instant::now());
+    let mut themed: Option<Instant> = None;
     loop {
         let last = Instant::now();
+        // Follow Noctalia's live scheme; low-color modes keep their fixed mapping.
+        if palette == theme::Palette::True && themed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            theme::refresh();
+            themed = Some(last);
+        }
         term.draw(|f| {
             ui::draw(f, &mut app);
             palette.apply(f.buffer_mut());

@@ -45,6 +45,8 @@ volinit [--no-intro] [--gfx auto|kitty|braille] [--handoff FILE]
 
 `VOLINIT_NO_INTRO=1` skips the loader; `VOLINIT_GFX` sets the renderer.
 Set `VOLINIT_REDUCED_MOTION=1` for static artwork and instant transitions, including exit.
+In TrueColor mode, Volinit checks `$XDG_CONFIG_HOME/kitty/themes/noctalia.conf` (default `~/.config/kitty/themes/noctalia.conf`) once per second. Noctalia’s active tab colors drive highlights, inactive tabs supply muted text and surfaces, and `color1` marks warnings. Missing or incomplete themes retain the last valid colors, starting with the built-in ember palette.
+
 Text and braille colors adapt to TrueColor, 256-color or basic terminals using `COLORTERM` and `TERM`.
 
 ## Build

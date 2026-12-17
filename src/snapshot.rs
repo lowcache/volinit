@@ -71,6 +71,7 @@ fn rig(w: u16, h: u16, intro: bool) -> (Terminal<TestBackend>, App) {
 #[test]
 #[ignore]
 fn snapshot() {
+    crate::theme::refresh();
     let (mut t, mut a) = rig(132, 40, true);
     dump("01-loader", &mut t, &mut a, 1.4);
     scenes("", None);
@@ -80,6 +81,7 @@ fn snapshot() {
 #[test]
 #[ignore]
 fn snapshot_kitty() {
+    crate::theme::refresh();
     scenes("k", Some((10, 20)));
 }
 
