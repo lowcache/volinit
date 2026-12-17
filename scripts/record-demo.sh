@@ -9,7 +9,9 @@
 #                                     # computed region to $OUT/probe.png, exit
 # Env: OUT (default .), W/H window px (1400x800), GIF_W gif width (800), FPS (25),
 #      INTRO_S (5, seconds on the loader), GIF_FPS (10), KITTY_OPTS (extra kitty args; default hides the tab bar, set to "" to keep yours),
-#      VOLINIT (binary, default: volinit on PATH; use ./target/release/volinit).
+#      VOLINIT (binary, default: volinit on PATH; use ./target/release/volinit),
+#      SCHEMES (comma list of source:name Noctalia schemes cycled on the dashboard, then the
+#      current scheme is restored; "" skips; re-themes the whole desktop live), SCHEME_S (2.5).
 set -euo pipefail
 
 if ! command -v wf-recorder >/dev/null || ! command -v jq >/dev/null || ! command -v gifsicle >/dev/null; then
@@ -23,10 +25,23 @@ APPID=volinit-demo
 PROBE=0; [[ ${1:-} == --probe ]] && PROBE=1
 mkdir -p "$OUT"
 
+SCHEMES=${SCHEMES-community:Gruvbox Hard,community:Everforest,community:Catppuccin Mocha Mauve-Lavender}
+ORIG_SCHEME='' SCHEMED=0
+[[ -n $SCHEMES ]] && ORIG_SCHEME=$(noctalia msg color-scheme-get)   # "<source> <name>"
+# color-scheme-set accepts unknown names silently; require community schemes to be cached.
+IFS=, read -ra list <<<"$SCHEMES"
+for s in "${list[@]}"; do
+  [[ $s != community:* ]] && continue
+  f="${XDG_STATE_HOME:-$HOME/.local/state}/noctalia/community-palettes/${s#community:}.json"
+  [[ -f ${f// /%20} ]] || { echo "scheme not cached: $s" >&2; exit 1; }
+done
+scheme() { noctalia msg color-scheme-set "${1%% *}" "${1#* }" >/dev/null; }
+
 KPID='' WPID=''
 cleanup() {
   [[ -n $WPID ]] && kill -INT "$WPID" 2>/dev/null && wait "$WPID" 2>/dev/null || true
   [[ -n $KPID ]] && kill "$KPID" 2>/dev/null || true
+  ((SCHEMED)) && scheme "$ORIG_SCHEME" || true
   rm -f "$SOCK"
 }
 trap cleanup EXIT
@@ -95,8 +110,8 @@ sleep 1
 
 T "$VOLINIT" 0.4; kc send-key enter
 wait_for 'PRESS ANY KEY' 60
-# loader is a 2.8s loop shown from frame 1; hold ~2 cycles, then leave on a full bar
-sleep "${INTRO_S:-5}"; wait_for '100%' 5
+# loader is a one-shot reveal ending when the tagline finishes typing; hold on it
+sleep "${INTRO_S:-5}"; wait_for 'A D M I N' 5
 K space 0.3
 wait_for 'ENGAGE' 15
 sleep 1
@@ -104,6 +119,13 @@ sleep 1
 # tile tour: NETWORK … TERM, then back to SYSTEM
 for _ in 1 2 3 4 5 6; do K right 0.7; done; sleep 0.3
 for _ in 1 2 3 4 5; do K left 0.5; done; sleep 0.5
+
+# live Noctalia schemes: volinit re-reads the kitty theme each second
+if [[ -n $SCHEMES ]]; then
+  SCHEMED=1
+  for s in "${list[@]}"; do scheme "${s/:/ }"; sleep "${SCHEME_S:-2.5}"; done
+  scheme "$ORIG_SCHEME"; SCHEMED=0; sleep "${SCHEME_S:-2.5}"
+fi
 
 # SYSTEM: S.M.A.R.T. list, then siblings
 K enter 1.2; K enter 2; K right 0.8; K up 1; K right 0.8; K right 1; K up 1.2

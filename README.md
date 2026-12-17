@@ -7,7 +7,7 @@ submenu, and land on an endpoint: the panel closes and your shell runs the comma
 Ember highlights, bone text and crimson warnings on an obsidian background. Wireframes render as real pixels in kitty
 (graphics protocol) and fall back to braille everywhere else.
 
-![volinit: loader, tile row, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo.gif)
+![volinit: loader, tile row re-theming live through four Noctalia color schemes, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo.gif)
 
 ## Categories
 
@@ -62,7 +62,10 @@ Headless frame review: `cargo test snapshot -- --ignored` writes cell dumps to
 
 Demo: `OUT=demo scripts/record-demo.sh` drives a real kitty window on niri (kitty
 remote control + wf-recorder) and writes `demo.mp4` and `demo.gif`. Endpoints really
-run; the POWER confirm is checked on screen and dismissed, never accepted.
+run; the POWER confirm is checked on screen and dismissed, never accepted. On the
+dashboard it cycles the Noctalia schemes in `SCHEMES` (re-theming the whole desktop),
+then restores yours; `SCHEMES=""` skips that. To record a local build, put
+`target/release` first on `PATH`.
 
 ---
 

@@ -3,3 +3,4 @@ result
 .direnv/
 trace.log
 .go/
+demo/demo.raw.mp4
