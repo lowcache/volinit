@@ -7,6 +7,8 @@ submenu, and land on an endpoint: the panel closes and your shell runs the comma
 Monochrome, brutalist, neo-futurist. Wireframes render as real pixels in kitty
 (graphics protocol) and fall back to braille everywhere else.
 
+![volinit: loader, tile row, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo-light.gif)
+
 ## Categories
 
 | Tile | Leads to |
@@ -53,6 +55,10 @@ cargo test
 
 Headless frame review: `cargo test snapshot -- --ignored` writes cell dumps to
 `target/snap/`; `scripts/snap2png.py FONT.ttf target/snap` paints them to PNG.
+
+Demo: `OUT=demo scripts/record-demo.sh` drives a real kitty window on niri (kitty
+remote control + wf-recorder) and writes `demo.mp4` and `demo.gif`. Endpoints really
+run; the POWER confirm is checked on screen and dismissed, never accepted.
 
 ---
 
