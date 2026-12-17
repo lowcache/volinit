@@ -7,7 +7,7 @@ submenu, and land on an endpoint: the panel closes and your shell runs the comma
 Monochrome, brutalist, neo-futurist. Wireframes render as real pixels in kitty
 (graphics protocol) and fall back to braille everywhere else.
 
-![volinit: loader, tile row, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo-light.gif)
+![volinit: loader, tile row, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo.gif)
 
 ## Categories
 

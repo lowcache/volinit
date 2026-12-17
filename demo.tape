@@ -23,6 +23,8 @@ Show
 # host kitty and hangs it), so the hidden prelude unsets it and forces braille. Font 14 = finer braille grid.
 Type "volinit" Sleep 400ms Enter
 Wait+Screen@30s /PRESS ANY KEY/
+Sleep 5s
+Wait+Screen@5s /100%/
 Space
 Wait+Screen@10s /ENGAGE/
 Sleep 1s

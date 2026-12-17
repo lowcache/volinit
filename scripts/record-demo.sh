@@ -7,16 +7,16 @@
 #   scripts/record-demo.sh            # record demo.mp4 + demo.gif
 #   scripts/record-demo.sh --probe    # open window, grab one grim frame of the
 #                                     # computed region to $OUT/probe.png, exit
-# Env: OUT (default .), W/H window px (1400x800), GIF_W gif width (1000), FPS (25),
-#      GIF_FPS (15), KITTY_OPTS (extra kitty args; default hides the tab bar, set to "" to keep yours),
+# Env: OUT (default .), W/H window px (1400x800), GIF_W gif width (800), FPS (25),
+#      INTRO_S (5, seconds on the loader), GIF_FPS (10), KITTY_OPTS (extra kitty args; default hides the tab bar, set to "" to keep yours),
 #      VOLINIT (binary, default: volinit on PATH; use ./target/release/volinit).
 set -euo pipefail
 
-if ! command -v wf-recorder >/dev/null || ! command -v jq >/dev/null; then
-  exec nix shell nixpkgs#wf-recorder nixpkgs#jq nixpkgs#ffmpeg -c "$0" "$@"
+if ! command -v wf-recorder >/dev/null || ! command -v jq >/dev/null || ! command -v gifsicle >/dev/null; then
+  exec nix shell nixpkgs#wf-recorder nixpkgs#jq nixpkgs#ffmpeg nixpkgs#gifsicle -c "$0" "$@"
 fi
 
-OUT=${OUT:-.}; W=${W:-1400}; H=${H:-800}; GIF_W=${GIF_W:-900}; GIF_FPS=${GIF_FPS:-15}; FPS=${FPS:-25}
+OUT=${OUT:-.}; W=${W:-1400}; H=${H:-800}; GIF_W=${GIF_W:-800}; GIF_FPS=${GIF_FPS:-10}; FPS=${FPS:-25}
 VOLINIT=${VOLINIT:-volinit}
 SOCK="${XDG_RUNTIME_DIR:-/tmp}/volinit-demo.sock"
 APPID=volinit-demo
@@ -95,6 +95,8 @@ sleep 1
 
 T "$VOLINIT" 0.4; kc send-key enter
 wait_for 'PRESS ANY KEY' 60
+# loader is a 2.8s loop shown from frame 1; hold ~2 cycles, then leave on a full bar
+sleep "${INTRO_S:-5}"; wait_for '100%' 5
 K space 0.3
 wait_for 'ENGAGE' 15
 sleep 1
@@ -145,7 +147,9 @@ kill -INT "$WPID"; wait "$WPID" 2>/dev/null || true; WPID=
 HOLD="tpad=stop_mode=clone:stop_duration=${HOLD_S:-4}"
 ffmpeg -y -loglevel error -i "$OUT/demo.raw.mp4" -vf "$HOLD" -c:v libx264 -crf 18 -pix_fmt yuv420p "$OUT/demo.mp4"
 ffmpeg -y -loglevel error -i "$OUT/demo.raw.mp4" \
-  -vf "$HOLD,fps=$GIF_FPS,scale=$GIF_W:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a" \
+  -vf "$HOLD,fps=$GIF_FPS,scale=$GIF_W:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" \
   "$OUT/demo.gif"
+# ~6 MB instead of ~13; a full-size 80s gif also overflows kitty icat's image memory.
+gifsicle -O3 --lossy=30 "$OUT/demo.gif" -o "$OUT/demo.gif"
 rm -f "$OUT/demo.raw.mp4"
 ls -lh "$OUT/demo.mp4" "$OUT/demo.gif"
