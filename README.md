@@ -1,10 +1,10 @@
 # volinit
 
-The volnix terminal admin panel. Every new shell opens on a short wireframe loader;
-any key dissolves it into a row of category tiles. Pick a category, drill into its
+The volnix terminal admin panel. Every new shell opens on an animated VOLNIX wordmark;
+any key reveals a row of category tiles. Pick a category, drill into its
 submenu, and land on an endpoint: the panel closes and your shell runs the command.
 
-Monochrome, brutalist, neo-futurist. Wireframes render as real pixels in kitty
+Ember highlights, bone text and crimson warnings on an obsidian background. Wireframes render as real pixels in kitty
 (graphics protocol) and fall back to braille everywhere else.
 
 ![volinit: loader, tile row, submenus, POWER confirm, and a systemd report endpoint, recorded in kitty](demo/demo.gif)
@@ -44,6 +44,8 @@ volinit [--no-intro] [--gfx auto|kitty|braille] [--handoff FILE]
 ```
 
 `VOLINIT_NO_INTRO=1` skips the loader; `VOLINIT_GFX` sets the renderer.
+Set `VOLINIT_REDUCED_MOTION=1` for static artwork and instant transitions, including exit.
+Text and braille colors adapt to TrueColor, 256-color or basic terminals using `COLORTERM` and `TERM`.
 
 ## Build
 

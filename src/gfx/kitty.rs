@@ -37,9 +37,9 @@ impl Pixels {
         self.rgb()
     }
 
-    /// White ink with alpha = luminance: empty pixels stay transparent over cell backgrounds.
+    /// Bone ink with alpha = luminance: empty pixels stay transparent over cell backgrounds.
     fn rgba(&self) -> Vec<u8> {
-        self.lum.iter().flat_map(|&l| [242, 242, 242, (l.clamp(0.0, 1.0).powf(0.8) * 255.0) as u8]).collect()
+        self.lum.iter().flat_map(|&l| [255, 240, 216, (l.clamp(0.0, 1.0).powf(0.8) * 255.0) as u8]).collect()
     }
 
     #[cfg(test)]
@@ -48,8 +48,8 @@ impl Pixels {
         self.lum
             .iter()
             .flat_map(|&l| {
-                let v = (l.clamp(0.0, 1.0).powf(0.8) * 242.0) as u8;
-                [v, v, v]
+                let v = l.clamp(0.0, 1.0).powf(0.8);
+                [255., 240., 216.].map(|c| (c * v) as u8)
             })
             .collect()
     }

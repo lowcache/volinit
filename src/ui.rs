@@ -1,5 +1,5 @@
 //! Drawing: loader, panel (header · slab column · viewport · footer), modals.
-use crate::app::{Anim, App, Areas, Hit, Modal, Screen, TileId};
+use crate::app::{Anim, App, Hit, Modal, Screen, TileId};
 use crate::gfx::braille::Canvas;
 use crate::gfx::kitty::Pixels;
 use crate::gfx::{font, Surface, View};
@@ -8,13 +8,12 @@ use crate::wire::mesh::Mesh;
 use std::collections::HashSet;
 use std::time::Instant;
 use crate::sources;
-use crate::theme::{self, BG, FG, G2, G3};
+use crate::theme::{self, BG, FG, G2, G3, FIRE, SURFACE};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::Frame;
 
-const LIGHT: Color = Color::Rgb(208, 208, 208);
 
 /// Pixel image for the kitty path: cell placement plus the rendered surface.
 pub struct Img {
@@ -24,7 +23,7 @@ pub struct Img {
 
 /// Paints `scene` onto pixels (kitty, at rest) or braille (otherwise / during transitions).
 fn raster(buf: &mut Buffer, area: Rect, app: &mut App, scene: impl Fn(&mut dyn Surface)) {
-    match app.cell_px.filter(|_| !app.fx.is_running()) {
+    match app.cell_px {
         Some((cw, ch)) => {
             let mut px = Pixels::new(area.width as usize * cw as usize, area.height as usize * ch as usize);
             px.weight = (ch as f32 / 18.0).round().max(1.0) as i32;
@@ -58,10 +57,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     fill(buf, full, theme::ink());
     app.hits.clear();
     app.image = None;
-    app.areas = Areas { full, ..Areas::default() };
     match app.screen {
         Screen::Intro => loader(buf, full, app),
-        Screen::Panel => panel(buf, full, app),
+        Screen::Panel => {
+            panel(buf, full, app);
+            let reveal = app.reveal();
+            if reveal < 1.0 {
+                let w = (full.width as f32 * (1.0 - ease_out(reveal)) * 0.5).round() as u16;
+                for x in [full.x, full.right() - w] {
+                    let strip = Rect::new(x, full.y, w, full.height);
+                    fill(buf, strip, theme::ink());
+                    mask(app, strip);
+                }
+            }
+        },
     }
 }
 
@@ -144,84 +153,43 @@ fn center(outer: Rect, w: u16, h: u16) -> Rect {
 
 // ── loader ───────────────────────────────────────────────────────────────
 
-const BOOT: [&str; 12] = [
-    "MOUNT /persist", "BIND tmpfs://root", "LINK nix-store", "SYNC fleet.registry", "PROBE nvme0n1", "PROBE nvme1n1",
-    "ARM net-gate", "TRACE tailnet", "SEED palette.mono", "LOAD wire.meshes", "WARM braille.raster", "HANDSHAKE shell",
-];
-
 fn loader(buf: &mut Buffer, r: Rect, app: &mut App) {
-    let t = app.t();
-    let bw = r.width.saturating_sub(8).min(64).max(12);
-    let bx = r.x + (r.width - bw) / 2;
-    let by = r.y + r.height / 2 + r.height / 6;
-
-    // rotating torus above the bar
-    let ch = by.saturating_sub(r.y + 2);
-    if ch >= 4 {
-        let area = Rect::new(r.x, r.y + 1, r.width, ch);
-        let mesh = app.meshes.get("torus").cloned();
-        raster(buf, area, app, |s| {
-            let (dw, dh) = s.size();
-            let radius = (dh * 0.42).min(dw * 0.22);
-            if let Some(m) = &mesh {
-                s.mesh(m, View { yaw: t * 0.9, pitch: 0.9 + 0.25 * (t * 0.5).sin(), cx: dw / 2.0, cy: dh / 2.0, radius, dist: 4.0 }, 1.0);
-            }
-        });
+    let t = if app.reduced { 2.0 } else { app.t() };
+    let logo = font::bitmap("VOLNIX");
+    let scale = (r.width.saturating_sub(4) / logo[0].len() as u16)
+        .min(r.height.saturating_sub(7) * 2 / 7).min(4);
+    if scale == 0 {
+        let line = center(r, 24, 1);
+        put(buf, line.x, line.y, "VOLNIX  /  PRESS ANY KEY", theme::bold(), line.width);
+        return;
     }
-
-    // bar: fill sweeps in, then drains out — a seamless loop
-    let period = 2.8;
-    let a = (t / period).fract();
-    let (lo, hi) = if a < 0.72 { (0.0, ease_out(a / 0.72)) } else { (ease_out((a - 0.72) / 0.28), 1.0) };
-    let label: String = "LOADING".chars().flat_map(|c| [c, ' ']).collect::<String>().trim_end().to_string();
-    let lx = (bw as usize).saturating_sub(label.chars().count()) / 2;
-    let eighths = |v: f32| (v * bw as f32 * 8.0).round() as i32;
-    let (l8, h8) = (eighths(lo), eighths(hi));
-    for i in 0..bw as i32 {
-        let (c0, c1) = (i * 8, i * 8 + 8);
-        let ch = label.chars().nth((i as usize).wrapping_sub(lx)).filter(|_| i as usize >= lx).unwrap_or(' ');
-        let cell = buf.cell_mut((bx + i as u16, by));
-        let Some(cell) = cell else { continue };
-        if c0 >= l8 && c1 <= h8 {
-            cell.set_char(ch).set_fg(BG).set_bg(LIGHT);
-        } else if c0 < h8 && c1 > h8 && c0 >= l8 && ch == ' ' {
-            const P: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
-            cell.set_char(P[(h8 - c0) as usize]).set_fg(LIGHT).set_bg(G3);
-        } else {
-            cell.set_char(ch).set_fg(G2).set_bg(G3);
+    let a = center(r, logo[0].len() as u16 * scale, (7 * scale).div_ceil(2));
+    for x in 0..a.width {
+        for y in 0..a.height {
+            let lit = |dy| logo.get(((2 * y + dy) / scale) as usize).is_some_and(|row| row[(x / scale) as usize]);
+            let glyph = match (lit(0), lit(1)) {
+                (true, true) => '█', (true, false) => '▀', (false, true) => '▄', _ => continue,
+            };
+            let seed = (x as u32 * 37 + y as u32 * 71 + x as u32 * y as u32 * 13) % 97;
+            let age = t - 0.78 * x as f32 / a.width as f32 - 0.002 * seed as f32;
+            let (ch, color) = if age < 0.0 {
+                let i = (seed + (t * 13.0) as u32) as usize;
+                (['·', ' ', '░', ' ', '/', ' '][i % 6], G3)
+            } else if age < 0.15 {
+                ('▓', theme::blend(FIRE, FG, age / 0.15))
+            } else {
+                let base = theme::blend(FG, FIRE, y as f32 / a.height as f32);
+                (glyph, theme::blend(FG, base, ease_out((age - 0.15) / 0.42)))
+            };
+            buf[(a.x + x, a.y + y)].set_char(ch).set_fg(color);
         }
     }
-    let pct = if a < 0.72 { (hi * 100.0) as u32 } else { 100 };
-    put(buf, bx, by + 1, &format!("{pct:03}%"), theme::mid(), 4);
-    let seq = format!("SEQ 0x{:04X}", (t * 60.0) as u32 & 0xFFFF);
-    put(buf, bx + bw - seq.len() as u16, by + 1, &seq, theme::dim(), 12);
-
-    // boot log
-    let step = (t / 0.32) as usize;
-    for k in 0..4usize {
-        let y = by + 3 + k as u16;
-        if y >= r.y + r.height - 2 || step < 3 - k {
-            continue;
-        }
-        let i = step - (3 - k);
-        let msg = BOOT[i % BOOT.len()];
-        let dots = ".".repeat(28usize.saturating_sub(msg.len()));
-        let st = if k == 3 { theme::ink() } else { Style::new().fg(theme::grey(0.15 + 0.2 * k as f32)).bg(BG) };
-        let ok = if k == 3 && (t / 0.32).fract() < 0.5 { "··" } else { "OK" };
-        put(buf, bx, y, &format!("> {msg} {dots} {ok}"), st, bw);
-    }
-
-    // corner marks
-    let (x1, y1) = (r.x + r.width - 1, r.y + r.height - 1);
-    for (x, y) in [(r.x + 1, r.y), (x1 - 1, r.y), (r.x + 1, y1), (x1 - 1, y1)] {
-        put(buf, x, y, "+", theme::dim(), 1);
-    }
-    put(buf, r.x + 3, r.y, "VOLNIX // BOOT", theme::dim(), 20);
-    let dim = format!("{}×{}", r.width, r.height);
-    put(buf, x1 - 2 - dim.chars().count() as u16, y1, &dim, theme::dim(), 12);
-    let cursor = if (t * 2.0) as u32 % 2 == 0 { '█' } else { ' ' };
-    let prompt = format!("> PRESS ANY KEY {cursor}");
-    put(buf, r.x + (r.width - prompt.chars().count() as u16) / 2, y1.saturating_sub(1), &prompt, theme::mid(), r.width);
+    let tag = "L O W C A C H E   /   A D M I N";
+    let x = a.x + (a.width - tag.len() as u16) / 2;
+    let count = (ease_out((t - 0.55) / 0.65) * tag.len() as f32) as u16;
+    put(buf, x, a.y - 2, tag, theme::mid(), count);
+    let prompt = "[ PRESS ANY KEY ]";
+    put(buf, a.x + (a.width - prompt.len() as u16) / 2, a.bottom() + 2, prompt, theme::bold().fg(FIRE), a.width);
 }
 
 // ── panel ────────────────────────────────────────────────────────────────
@@ -248,15 +216,16 @@ struct Geo {
     region: (u16, u16),
 }
 
-const SLIVER: u16 = 4;
+const ROOT_TAGS: [&str; 7] = ["NET", "SYS", "DEV", "AI", "PWR", "NIX", "TTY"];
 const ROOT_N: u16 = 7;
 
 /// Target rectangles for every visible tile at the current depth.
 fn layout(app: &mut App, body: Rect) -> (Vec<Spec>, Geo) {
+    let sliver = if body.width >= 100 { 5 } else { 4 };
     let gap = if body.width >= ROOT_N * 12 + 2 * (ROOT_N - 1) { 2 } else { 1 };
-    let tw = ((body.width.saturating_sub(gap * (ROOT_N - 1))) / ROOT_N).clamp(8, 22);
-    let th = ((tw as f32 * 0.55) as u16).clamp(5, body.height.saturating_sub(9).max(5));
-    let row_y = body.y + body.height.saturating_sub(th + 6) / 2 + 1;
+    let tw = ((body.width.saturating_sub(gap * (ROOT_N - 1))) / ROOT_N).clamp(7, 36);
+    let th = (tw * 3 / 4).min(body.height / 2).clamp(5, body.height.saturating_sub(9).max(5));
+    let row_y = body.y + (body.height.saturating_sub(th + 4) / 2).max(2);
     let depth = app.stack.len();
     let rsel = app.stack[0].sel;
     let mut specs = Vec::new();
@@ -275,16 +244,16 @@ fn layout(app: &mut App, body: Rect) -> (Vec<Spec>, Geo) {
 
     let mut x = body.x;
     for i in 0..rsel {
-        specs.push(Spec { id: (0, i), kind: TileKind::Sliver, to: Rect::new(x, row_y, SLIVER, th), sel: false });
-        x += SLIVER;
+        specs.push(Spec { id: (0, i), kind: TileKind::Sliver, to: Rect::new(x, row_y, sliver, th), sel: false });
+        x += sliver;
     }
     if rsel > 0 {
         x += 1;
     }
     for k in 0..depth - 2 {
         let id = (k, app.stack[k].sel);
-        specs.push(Spec { id, kind: TileKind::Sliver, to: Rect::new(x, row_y, SLIVER, th), sel: false });
-        x += SLIVER;
+        specs.push(Spec { id, kind: TileKind::Sliver, to: Rect::new(x, row_y, sliver, th), sel: false });
+        x += sliver;
     }
     if depth > 2 {
         x += 1;
@@ -294,9 +263,9 @@ fn layout(app: &mut App, body: Rect) -> (Vec<Spec>, Geo) {
     x += tw.max(14) + 2;
 
     let right_n = ROOT_N - 1 - rsel as u16;
-    let right_x = body.x + body.width - right_n * SLIVER;
+    let right_x = body.x + body.width - right_n * sliver;
     for (j, i) in (rsel + 1..ROOT_N as usize).enumerate() {
-        specs.push(Spec { id: (0, i), kind: TileKind::Sliver, to: Rect::new(right_x + j as u16 * SLIVER, row_y, SLIVER, th), sel: false });
+        specs.push(Spec { id: (0, i), kind: TileKind::Sliver, to: Rect::new(right_x + j as u16 * sliver, row_y, sliver, th), sel: false });
     }
 
     let lvl_i = depth - 1;
@@ -304,7 +273,7 @@ fn layout(app: &mut App, body: Rect) -> (Vec<Spec>, Geo) {
     let lvl = &mut app.stack[lvl_i];
     let longest = lvl.items.iter().map(|n| n.label.chars().count().max(n.hint.chars().count().min(18))).max().unwrap_or(8) as u16;
     let fit = ((region_w + 1) / lvl.items.len().max(1) as u16).saturating_sub(1);
-    let sw = (longest + 6).clamp(14, 24).min(fit.max(14)).min(region_w.max(10));
+    let sw = (longest + 6).clamp(14, 24).max(fit.min(36)).min(fit.max(14)).min(region_w.max(10));
     let visible = ((region_w + 1) / (sw + 1)).max(1) as usize;
     if lvl.sel < lvl.scroll {
         lvl.scroll = lvl.sel;
@@ -312,11 +281,13 @@ fn layout(app: &mut App, body: Rect) -> (Vec<Spec>, Geo) {
         lvl.scroll = lvl.sel + 1 - visible;
     }
     let end = (lvl.scroll + visible).min(lvl.items.len());
+    let count = (end - lvl.scroll) as u16;
+    let offset = region_w.saturating_sub(count * (sw + 1)) / 2;
     geo.more = (lvl.scroll > 0, end < lvl.items.len());
     geo.region = (x, x + region_w);
     for i in lvl.scroll..end {
         let sel = i == lvl.sel;
-        let to = Rect::new(x + (i - lvl.scroll) as u16 * (sw + 1), row_y - sel as u16, sw, th);
+        let to = Rect::new(x + offset + (i - lvl.scroll) as u16 * (sw + 1), row_y - sel as u16, sw, th);
         specs.push(Spec { id: (lvl_i, i), kind: TileKind::Text, to, sel });
     }
     (specs, geo)
@@ -328,14 +299,17 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
         return;
     }
     header(buf, Rect::new(r.x, r.y, r.width, 3), app);
-    footer(buf, Rect::new(r.x, r.y + r.height - 2, r.width, 2), app);
     let body = Rect::new(r.x + 1, r.y + 3, r.width - 2, r.height - 5);
 
     // spring every tile toward its target; new submenu tiles unfold out of the open tile
     let now = Instant::now();
     let dt = app.last_draw.map_or(0.0, |t| now.duration_since(t).as_secs_f32()).min(0.1);
     app.last_draw = Some(now);
-    let k = 1.0 - (-dt * 11.0).exp();
+    let k = if app.reduced { 1.0 } else { 1.0 - (-dt * 13.0).exp() };
+    let age = if app.reduced { 5.0 } else { app.sel_t.elapsed().as_secs_f32() };
+    let shade = if app.modal.is_none() { 0.0 } else if app.reduced { 1.0 } else {
+        app.modal_at.map_or(1.0, |at| ease_out(at.elapsed().as_secs_f32() / 0.18))
+    };
     let (specs, geo) = layout(app, body);
     let depth = app.stack.len();
     let fresh = !app.tiles.keys().any(|(lv, _)| *lv == depth - 1) && depth > 1;
@@ -357,10 +331,14 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
     app.ghosts.retain(|g| g.a.w > 1.5);
 
     // wireframes: one raster over the tile band, a mesh inside each graphic tile
-    let t = app.t();
+    let t = if app.reduced { 0.0 } else { app.t() };
     let selected = app.stack[0].sel;
     for (i, orbit) in app.orbits.iter_mut().enumerate() {
-        orbit.advance(i == selected, dt);
+        if app.reduced {
+            orbit.focus = (i == selected) as u8 as f32;
+        } else {
+            orbit.advance(i == selected, dt);
+        }
     }
     let jobs: Vec<(Anim, Mesh, f32, f32, f32)> = specs
         .iter()
@@ -370,9 +348,11 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
             let m = app.meshes.get(shape)?.clone();
             let i = if s.kind == TileKind::Open { selected } else { s.id.1 };
             let orbit = app.orbits[i];
-            let gain = 0.38 + 0.62 * orbit.focus;
+            let pulse = if app.reduced { 0.0 } else { 0.045 * (t * 1.6 + i as f32 * 2.4).sin() };
+            let gain = (0.39 + 0.56 * orbit.focus + pulse) * (1.0 - 0.78 * shade);
             let scale = 0.74 + 0.26 * orbit.focus;
-            Some((app.tiles[&s.id], m, gain, scale, orbit.yaw + i as f32 * 0.9))
+            let swing = if s.sel { app.direction as f32 * 0.38 * (age * 20.0).sin() * (-age * 9.0).exp() } else { 0.0 };
+            Some((app.tiles[&s.id], m, gain, scale, orbit.yaw + i as f32 * 0.9 + swing))
         })
         .collect();
     let band_y = geo.row_y.saturating_sub(1).max(body.y);
@@ -409,7 +389,7 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
                 hits.push((Rect::new(a.x, a.y, a.width, a.height + 1), Hit::Item(s.id.1)));
             }
             TileKind::Open => {
-                frame2(buf, a, theme::ink());
+                frame2(buf, a, theme::ink().fg(FIRE));
                 put(buf, a.x + 2, a.y, &format!(" {:02} ", app.stack[0].sel + 1), theme::inv(), 4);
                 let label = format!("▾ {}", node.label);
                 put(buf, a.x, a.y + a.height, &label, theme::bold(), a.width + 6);
@@ -422,8 +402,11 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
                 let num = if s.id.0 == 0 { format!("{:02}", s.id.1 + 1) } else { "··".into() };
                 let mid = a.y + a.height / 2;
                 put(buf, a.x + 1, mid - 1, &num, st, 2);
-                let initial: String = node.label.chars().take(1).collect();
-                put(buf, a.x + 1, mid, &format!("{initial} "), if on_path { theme::bold() } else { theme::dim() }, 2);
+                let tag = if s.id.0 != 0 { &node.label } else if a.width < 5 {
+                    ["NW", "SY", "CD", "AI", "PW", "NX", "TM"][s.id.1]
+                } else { ROOT_TAGS[s.id.1] };
+                let accent = if on_path { FIRE } else { FG };
+                put(buf, a.x + 1, mid, tag, theme::bold().fg(accent), a.width - 2);
                 hits.push((a, Hit::Sliver(s.id)));
             }
             TileKind::Text => {
@@ -432,6 +415,9 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
                     hits.push((a, Hit::Item(s.id.1)));
                 }
             }
+        }
+        if s.sel && age < 0.34 {
+            ignite(buf, a, age / 0.34, app.direction);
         }
     }
     app.hits.extend(hits);
@@ -454,8 +440,42 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
     }
 
     if app.modal.is_some() {
+        for cell in &mut buf.content {
+            cell.fg = theme::blend(cell.fg, BG, 0.72 * shade);
+            cell.bg = theme::blend(cell.bg, BG, 0.86 * shade);
+        }
+    }
+    footer(buf, Rect::new(r.x, r.bottom() - 2, r.width, 2), app);
+    if app.modal.is_some() {
+        app.hits.clear();
         let m = modal(buf, r, app);
+        if shade < 1.0 {
+            for y in m.y..m.bottom() {
+                for x in m.x..m.right() {
+                    let c = &mut buf[(x,y)];
+                    c.fg = theme::blend(BG, c.fg, 0.5 + 0.5 * shade);
+                    c.bg = theme::blend(BG, c.bg, 0.5 + 0.5 * shade);
+                }
+            }
+        }
         mask(app, m);
+    }
+}
+
+// Sweep both halves of the perimeter from the leading corner.
+fn ignite(buf: &mut Buffer, a: Rect, progress: f32, direction: i8) {
+    let end = a.width + a.height - 2;
+    let head = progress * (end + 5) as f32;
+    for i in 0..=end {
+        let d = head - i as f32;
+        if !(0.0..5.0).contains(&d) { continue; }
+        for (dx, dy) in [(i.min(a.width - 1), i.saturating_sub(a.width - 1)),
+                         (i.saturating_sub(a.height - 1), i.min(a.height - 1))] {
+            let x = if direction < 0 { a.right() - 1 - dx } else { a.x + dx };
+            if let Some(c) = buf.cell_mut((x, a.y + dy)) && c.bg == BG {
+                c.set_fg(theme::blend(FG, FIRE, d / 5.0));
+            }
+        }
     }
 }
 
@@ -478,7 +498,7 @@ fn frame2(buf: &mut Buffer, r: Rect, st: Style) {
 
 fn cat_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
     if sel {
-        frame2(buf, r, theme::ink());
+        frame2(buf, r, theme::ink().fg(FIRE));
     } else {
         frame(buf, r, Style::new().fg(G2).bg(BG));
     }
@@ -501,8 +521,9 @@ fn text_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
         return;
     }
     let (edge, text, soft) = if sel {
-        fill(buf, r, theme::inv());
-        (theme::inv(), theme::inv(), theme::inv())
+        let active = theme::bold().bg(SURFACE);
+        fill(buf, r, active);
+        (theme::ink().fg(FIRE), active, theme::mid().bg(SURFACE))
     } else {
         (Style::new().fg(G2).bg(BG), theme::bold(), theme::dim())
     };
@@ -552,13 +573,12 @@ fn detail(buf: &mut Buffer, body: Rect, geo: &Geo, app: &App, anchor: u16) {
     let title = format!("▸ {hint}");
     let w = title.chars().count().max(preview.chars().count()).min((body.width - 2) as usize) as u16;
     let x = anchor.clamp(body.x + 1, body.right() - 1 - w);
-    let shown = (app.sel_t.elapsed().as_secs_f32() * 160.0).min(w as f32 + 8.0) as u16;
+    let shown = if app.reduced { w + 8 } else { (app.sel_t.elapsed().as_secs_f32() * 160.0).min(w as f32 + 8.0) as u16 };
     put(buf, x, y, &title, theme::bold(), shown.min(w));
     put(buf, x, y + 1, &preview, theme::mid(), shown.saturating_sub(8));
 }
 
 fn header(buf: &mut Buffer, r: Rect, app: &App) {
-    font::draw_braille(buf, r.x + 1, r.y, "VOLNIX // ADMIN.PANEL", FG, BG);
     let s = app.status.lock().map(|s| s.clone()).unwrap_or_default();
     let line1 = format!("{} · {} · up {} · {}", s.host, s.kernel, s.uptime(), s.clock);
     let units = match s.failed {
@@ -569,9 +589,11 @@ fn header(buf: &mut Buffer, r: Rect, app: &App) {
     let line2 = format!("{} · {}", s.generation, units);
     let w1 = line1.chars().count() as u16;
     let w2 = line2.chars().count() as u16;
-    if r.width > w1 + ((font::bitmap("VOLNIX // ADMIN.PANEL")[0].len() as u16).div_ceil(2)) + 4 {
+    let title = if r.width < 100 { "VOLNIX" } else { "VOLNIX // ADMIN.PANEL" };
+    font::draw_braille(buf, r.x + 1, r.y, title, FG, BG);
+    if r.width > w1.max(w2) + (font::bitmap(title)[0].len() as u16).div_ceil(2) + 4 {
         put(buf, r.x + r.width - 1 - w1, r.y, &line1, theme::mid(), w1);
-        let st = if matches!(s.failed, Some((a, b)) if a + b > 0) { theme::inv() } else { theme::dim() };
+        let st = if matches!(s.failed, Some((a, b)) if a + b > 0) { theme::warning() } else { theme::dim() };
         put(buf, r.x + r.width - 1 - w2, r.y + 1, &line2, st, w2);
     }
     hline(buf, r.x, r.y + 2, r.width, '─', Style::new().fg(G3).bg(BG));
@@ -602,20 +624,20 @@ fn footer(buf: &mut Buffer, r: Rect, app: &App) {
 }
 
 fn modal(buf: &mut Buffer, full: Rect, app: &mut App) -> Rect {
-    let t = app.t();
+    let t = if app.reduced { 0.0 } else { app.t() };
     let Some(m) = app.modal.as_ref() else { return Rect::default() };
     match m {
         Modal::Confirm { text, yes, .. } => {
             let r = center(full, 46, 7);
             fill(buf, r, theme::ink());
             frame(buf, r, theme::ink());
-            hline(buf, r.x + 1, r.y, r.width - 2, ' ', theme::inv());
-            put(buf, r.x + 2, r.y, "CONFIRM // IRREVERSIBLE", theme::inv(), r.width - 4);
+            hline(buf, r.x + 1, r.y, r.width - 2, ' ', theme::warning());
+            put(buf, r.x + 2, r.y, "CONFIRM // IRREVERSIBLE", theme::warning(), r.width - 4);
             put(buf, r.x + 3, r.y + 2, text, theme::bold(), r.width - 6);
             let no_r = Rect::new(r.x + 3, r.y + 4, 12, 1);
             let yes_r = Rect::new(r.x + r.width - 15, r.y + 4, 12, 1);
             put(buf, no_r.x, no_r.y, "[ ABORT  ]", if *yes { theme::dim() } else { theme::inv() }, 12);
-            put(buf, yes_r.x, yes_r.y, "[ ENGAGE ]", if *yes { theme::inv() } else { theme::dim() }, 12);
+            put(buf, yes_r.x, yes_r.y, "[ ENGAGE ]", if *yes { theme::warning() } else { theme::dim() }, 12);
             app.hits.push((no_r, Hit::No));
             app.hits.push((yes_r, Hit::Yes));
             r
@@ -628,7 +650,7 @@ fn modal(buf: &mut Buffer, full: Rect, app: &mut App) -> Rect {
             hline(buf, r.x + 1, r.y, r.width - 2, ' ', theme::inv());
             put(buf, r.x + 2, r.y, sources::prompt_title(*prompt), theme::inv(), r.width - 4);
             put(buf, r.x + 3, r.y + 1, sources::prompt_hint(*prompt), theme::dim(), r.width - 6);
-            let cursor = if (t * 2.0) as u32 % 2 == 0 { "█" } else { " " };
+            let cursor = if ((t * 2.0) as u32).is_multiple_of(2) { "█" } else { " " };
             let field = format!("> {input}{cursor}");
             let fw = r.width - 6;
             let skip = field.chars().count().saturating_sub(fw as usize);
@@ -646,11 +668,8 @@ fn modal(buf: &mut Buffer, full: Rect, app: &mut App) -> Rect {
                 app.hits.push((row, Hit::Cand(i)));
                 y += 1;
             }
-            if let Some((msg, at)) = err {
-                if at.elapsed().as_secs_f32() < 2.5 {
-                    let flash = if (at.elapsed().as_secs_f32() * 6.0) as u32 % 2 == 0 { theme::inv() } else { theme::bold() };
-                    put(buf, r.x + 3, r.y + r.height - 2, &format!(" ✕ {msg} "), flash, fw);
-                }
+            if let Some((msg, at)) = err && at.elapsed().as_secs_f32() < 2.5 {
+                put(buf, r.x + 3, r.y + r.height - 2, &format!(" ✕ {msg} "), theme::warning(), fw);
             }
             r
         }

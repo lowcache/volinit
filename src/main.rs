@@ -90,19 +90,16 @@ fn run(intro: bool, kitty: bool) -> Result<Outcome> {
 
 fn event_loop(term: &mut ratatui::DefaultTerminal, intro: bool, cell_px: Option<(u16, u16)>) -> Result<Outcome> {
     let mut app = App::new(intro, cell_px);
-    let frame = Duration::from_millis(16);
-    let mut last = Instant::now();
+    let palette = theme::Palette::detect();
     let (mut shown, mut seq, mut sent) = (false, 0u64, Instant::now());
     loop {
-        let dt = last.elapsed();
-        last = Instant::now();
+        let last = Instant::now();
         term.draw(|f| {
             ui::draw(f, &mut app);
-            let area = f.area();
-            app.fx.process_effects(dt.into(), f.buffer_mut(), area);
+            palette.apply(f.buffer_mut());
         })?;
         if let Some(img) = app.image.take() {
-            if !shown || sent.elapsed() >= Duration::from_millis(33) {
+            if app.reduced || app.modal.is_some() || app.reveal() < 1.0 || !shown || sent.elapsed() >= Duration::from_millis(33) {
                 let mut out = stdout().lock();
                 let a = img.area;
                 gfx::kitty::place(&mut out, &img.px, a.x, a.y, a.width, a.height, seq)?;
@@ -118,7 +115,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, intro: bool, cell_px: Option<
         if let Some(o) = app.outcome.take() {
             return Ok(o);
         }
-        let deadline = frame.saturating_sub(last.elapsed());
+        let deadline = Duration::from_millis(app.frame_ms()).saturating_sub(last.elapsed());
         if event::poll(deadline)? {
             app.on_event(event::read()?);
             while event::poll(Duration::ZERO)? {

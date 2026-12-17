@@ -61,7 +61,7 @@ impl Canvas {
                 }
                 let ch = char::from_u32(0x2800 + self.bits[i] as u32).unwrap_or(' ');
                 if let Some(cell) = buf.cell_mut((area.x + cx as u16, area.y + cy as u16)) {
-                    cell.set_char(ch).set_fg(theme::grey(self.lum[i])).set_bg(theme::BG);
+                    cell.set_char(ch).set_fg(theme::wire(self.lum[i])).set_bg(theme::BG);
                 }
             }
         }

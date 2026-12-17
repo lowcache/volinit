@@ -21,8 +21,6 @@ fn frame(term: &mut Terminal<TestBackend>, app: &mut App, dt: Duration) {
     app.last_draw = Some(Instant::now() - dt);
     term.draw(|f| {
         ui::draw(f, app);
-        let a = f.area();
-        app.fx.process_effects(dt.into(), f.buffer_mut(), a);
     })
     .unwrap();
     app.settle();
@@ -42,6 +40,7 @@ fn key(app: &mut App, term: &mut Terminal<TestBackend>, code: KeyCode) {
 
 fn dump(name: &str, term: &mut Terminal<TestBackend>, app: &mut App, age: f32) {
     app.t0 = Instant::now() - Duration::from_secs_f32(age);
+    if app.modal.is_some() { app.modal_at = Some(app.t0); }
     app.sel_t = Instant::now() - Duration::from_secs(5);
     frame(term, app, Duration::ZERO);
     let buf = term.backend().buffer();
@@ -131,4 +130,61 @@ fn scenes(p: &str, px: Option<(u16, u16)>) {
 
     let (mut t, mut a) = mk(80, 24);
     dump(&format!("{p}08-root-80x24"), &mut t, &mut a, 2.0);
+}
+
+#[test]
+fn navigation_interrupts_entry() {
+    let (mut t, mut a) = rig(80, 24, true);
+    a.reduced = false;
+    for code in [KeyCode::Char(' '), KeyCode::Right, KeyCode::Enter] {
+        a.on_event(Event::Key(KeyEvent::from(code)));
+    }
+    frame(&mut t, &mut a, Duration::ZERO);
+    assert_eq!(a.reveal(), 1.0);
+    assert_eq!(a.stack[0].sel, 1);
+    assert_eq!(a.stack.len(), 2);
+}
+
+#[test]
+fn reduced_motion_settles_in_one_frame() {
+    let (mut t, mut a) = rig(60, 16, false);
+    a.reduced = true;
+    frame(&mut t, &mut a, Duration::ZERO);
+    for code in [KeyCode::Right, KeyCode::Enter] {
+        a.on_event(Event::Key(KeyEvent::from(code)));
+        frame(&mut t, &mut a, Duration::ZERO);
+    }
+    assert_eq!(a.orbits[1].focus, 1.0);
+    let first = t.backend().buffer().clone();
+    a.t0 = Instant::now() - Duration::from_secs(3);
+    frame(&mut t, &mut a, Duration::from_secs(3));
+    let header = 3 * first.area.width as usize;
+    assert_eq!(first.content[header..], t.backend().buffer().content[header..]);
+    a.on_event(Event::Key(KeyEvent::from(KeyCode::Esc)));
+    assert!(a.outcome.is_some());
+}
+
+#[test]
+fn fallback_preserves_warning_contrast() {
+    use crate::theme::{self, Palette};
+    for palette in [Palette::Indexed, Palette::Basic] {
+        let mut b = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 1, 1));
+        b[(0, 0)].set_style(theme::warning());
+        palette.apply(&mut b);
+        let c = &b[(0, 0)];
+        assert_ne!(c.fg, c.bg);
+        assert!(!matches!(c.bg, Color::Rgb(..)));
+    }
+}
+
+#[test]
+fn orbit_is_independent_of_frame_subdivision() {
+    let mut a = crate::app::Orbit::default();
+    let mut b = a;
+    for active in [true, false] {
+        a.advance(active, 0.1);
+        for _ in 0..10 { b.advance(active, 0.01); }
+        assert!((a.yaw - b.yaw).abs() < 1e-5);
+        assert!((a.focus - b.focus).abs() < 1e-5);
+    }
 }

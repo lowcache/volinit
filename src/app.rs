@@ -9,7 +9,6 @@ use ratatui::layout::Rect;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tachyonfx::{fx, EffectManager, Interpolation};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Screen {
@@ -33,11 +32,6 @@ pub enum Modal {
 pub enum Outcome {
     Run(Action),
     Shell,
-}
-
-enum Pending {
-    ToPanel,
-    Finish(Outcome),
 }
 
 /// A tile is addressed by (stack level, item index); root categories are level 0.
@@ -83,11 +77,6 @@ pub struct Ghost {
 }
 
 #[derive(Clone, Copy, Default)]
-pub struct Areas {
-    pub full: Rect,
-}
-
-#[derive(Clone, Copy, Default)]
 pub struct Orbit {
     pub yaw: f32,
     pub focus: f32,
@@ -96,8 +85,10 @@ pub struct Orbit {
 impl Orbit {
     pub fn advance(&mut self, active: bool, dt: f32) {
         let target = if active { 1.0 } else { 0.0 };
-        self.focus += (target - self.focus) * (1.0 - (-dt * 9.0).exp());
-        self.yaw = (self.yaw + dt * (0.22 + 0.88 * self.focus)) % std::f32::consts::TAU;
+        let change = (target - self.focus) * (1.0 - (-dt * 9.0).exp());
+        self.focus += change;
+        let integrated = target * dt - change / 9.0;
+        self.yaw = (self.yaw + 0.22 * dt + 0.88 * integrated).rem_euclid(std::f32::consts::TAU);
     }
 }
 
@@ -106,8 +97,11 @@ pub struct App {
     pub t0: Instant,
     pub stack: Vec<Level>,
     pub modal: Option<Modal>,
-    pub fx: EffectManager<u8>,
-    pending: Option<Pending>,
+    pub reduced: bool,
+    pub direction: i8,
+    pub modal_at: Option<Instant>,
+    entering: bool,
+    leaving: Option<(Instant, Outcome)>,
     pub outcome: Option<Outcome>,
     pub status: Arc<Mutex<Status>>,
     pub hits: Vec<(Rect, Hit)>,
@@ -115,7 +109,6 @@ pub struct App {
     pub meshes: HashMap<&'static str, Mesh>,
     /// When the selection last changed (drives detail reveal).
     pub sel_t: Instant,
-    pub areas: Areas,
     /// Some(cell px) when drawing through the kitty graphics protocol.
     pub cell_px: Option<(u16, u16)>,
     pub image: Option<crate::ui::Img>,
@@ -128,30 +121,28 @@ impl App {
     pub fn new(intro: bool, cell_px: Option<(u16, u16)>) -> Self {
         let meshes = shapes::NAMES.iter().filter_map(|n| shapes::by_name(n).map(|m| (*n, m))).collect();
         let root = menu::root();
-        let mut app = Self {
+        Self {
             screen: if intro { Screen::Intro } else { Screen::Panel },
             t0: Instant::now(),
             orbits: vec![Orbit::default(); root.len()],
             stack: vec![Level { title: "ROOT".into(), items: root, sel: 0, scroll: 0 }],
             modal: None,
-            fx: EffectManager::default(),
-            pending: None,
+            reduced: std::env::var_os("VOLINIT_REDUCED_MOTION").is_some(),
+            direction: 1,
+            modal_at: None,
+            entering: true,
+            leaving: None,
             outcome: None,
             status: status::spawn(),
             hits: vec![],
             meshes,
             sel_t: Instant::now(),
-            areas: Areas::default(),
             cell_px,
             image: None,
             tiles: HashMap::new(),
             ghosts: vec![],
             last_draw: None,
-        };
-        if !intro {
-            app.fx.add_effect(fx::coalesce((700, Interpolation::QuadOut)));
         }
-        app
     }
 
     pub fn t(&self) -> f32 {
@@ -163,8 +154,22 @@ impl App {
     fn level_mut(&mut self) -> &mut Level {
         self.stack.last_mut().expect("root level")
     }
-    pub fn busy(&self) -> bool {
-        self.pending.is_some()
+    pub fn reveal(&self) -> f32 {
+        if self.reduced { return 1.0; }
+        if let Some((at, _)) = self.leaving.as_ref() {
+            return (1.0 - at.elapsed().as_secs_f32() / 0.22).max(0.0);
+        }
+        if self.entering { (self.t() / 0.42).min(1.0) } else { 1.0 }
+    }
+
+    pub fn frame_ms(&self) -> u64 {
+        if self.reduced { return 1000; }
+        if self.screen == Screen::Intro { return if self.t() < 1.6 { 16 } else { 1000 }; }
+        if self.leaving.is_some() || self.reveal() < 1.0 || self.sel_t.elapsed().as_secs_f32() < 0.65
+            || self.modal_at.is_some_and(|at| at.elapsed().as_secs_f32() < 0.25) {
+            return 16;
+        }
+        if self.modal.is_some() { 125 } else { 66 }
     }
 
     /// Shape of the root category currently open or selected.
@@ -173,26 +178,18 @@ impl App {
         r.items.get(r.sel).map_or("globe", |n| n.shape)
     }
 
-    /// Called after effects run each frame: applies a staged transition once its effect ends.
     pub fn settle(&mut self) {
-        if self.fx.is_running() {
-            return;
-        }
-        match self.pending.take() {
-            Some(Pending::ToPanel) => {
-                self.screen = Screen::Panel;
-                self.sel_t = Instant::now();
-                self.fx.add_effect(fx::coalesce((650, Interpolation::QuadOut)).with_area(self.areas.full));
-            }
-            Some(Pending::Finish(o)) => self.outcome = Some(o),
-            None => {}
+        if self.reveal() <= 0.0 && self.outcome.is_none() {
+            self.outcome = self.leaving.take().map(|(_, outcome)| outcome);
         }
     }
 
     fn finish(&mut self, o: Outcome) {
-        self.modal = None;
-        self.fx.add_effect(fx::dissolve((380, Interpolation::QuadIn)).with_area(self.areas.full));
-        self.pending = Some(Pending::Finish(o));
+        if self.reduced || self.reveal() < 1.0 {
+            self.outcome = Some(o);
+        } else {
+            self.leaving = Some((Instant::now(), o));
+        }
     }
 
     pub fn on_event(&mut self, ev: Event) {
@@ -202,7 +199,7 @@ impl App {
                 return;
             }
         }
-        if self.busy() {
+        if self.leaving.is_some() || self.outcome.is_some() {
             return;
         }
         match self.screen {
@@ -213,15 +210,20 @@ impl App {
                     _ => false,
                 };
                 if go {
-                    self.fx.add_effect(fx::dissolve((600, Interpolation::QuadIn)).with_area(self.areas.full));
-                    self.pending = Some(Pending::ToPanel);
+                    self.screen = Screen::Panel;
+                    self.t0 = Instant::now();
+                    self.sel_t = self.t0;
                 }
             }
             Screen::Panel => {
+                if matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press) || matches!(&ev, Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved)) {
+                    self.entering = false;
+                }
                 if self.modal.is_some() {
                     self.modal_event(ev);
                 } else {
                     self.panel_event(ev);
+                    if self.modal.is_some() { self.modal_at = Some(Instant::now()); }
                 }
             }
         }
@@ -281,7 +283,9 @@ impl App {
     fn select(&mut self, i: usize) {
         let l = self.level_mut();
         if i < l.items.len() && l.items[i].selectable() && l.sel != i {
+            let forward = i > l.sel;
             l.sel = i;
+            self.direction = if forward { 1 } else { -1 };
             self.sel_t = Instant::now();
         }
     }
@@ -294,6 +298,7 @@ impl App {
         let cur = sel.iter().position(|&i| i == self.level().sel).unwrap_or(0) as isize;
         let n = sel.len() as isize;
         self.select(sel[((cur + d).rem_euclid(n)) as usize]);
+        self.direction = d.signum() as i8;
     }
 
     /// Pops back to `depth` levels, folding the abandoned level's tiles into its parent.
@@ -466,6 +471,7 @@ impl App {
             self.finish(o);
         } else if close {
             self.modal = None;
+            self.modal_at = None;
         }
     }
 }
