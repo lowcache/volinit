@@ -87,6 +87,20 @@ pub struct Areas {
     pub full: Rect,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Orbit {
+    pub yaw: f32,
+    pub focus: f32,
+}
+
+impl Orbit {
+    pub fn advance(&mut self, active: bool, dt: f32) {
+        let target = if active { 1.0 } else { 0.0 };
+        self.focus += (target - self.focus) * (1.0 - (-dt * 9.0).exp());
+        self.yaw = (self.yaw + dt * (0.22 + 0.88 * self.focus)) % std::f32::consts::TAU;
+    }
+}
+
 pub struct App {
     pub screen: Screen,
     pub t0: Instant,
@@ -97,8 +111,9 @@ pub struct App {
     pub outcome: Option<Outcome>,
     pub status: Arc<Mutex<Status>>,
     pub hits: Vec<(Rect, Hit)>,
+    pub orbits: Vec<Orbit>,
     pub meshes: HashMap<&'static str, Mesh>,
-    /// When the selection last changed (drives grow / reveal animations).
+    /// When the selection last changed (drives detail reveal).
     pub sel_t: Instant,
     pub areas: Areas,
     /// Some(cell px) when drawing through the kitty graphics protocol.
@@ -112,10 +127,12 @@ pub struct App {
 impl App {
     pub fn new(intro: bool, cell_px: Option<(u16, u16)>) -> Self {
         let meshes = shapes::NAMES.iter().filter_map(|n| shapes::by_name(n).map(|m| (*n, m))).collect();
+        let root = menu::root();
         let mut app = Self {
             screen: if intro { Screen::Intro } else { Screen::Panel },
             t0: Instant::now(),
-            stack: vec![Level { title: "ROOT".into(), items: menu::root(), sel: 0, scroll: 0 }],
+            orbits: vec![Orbit::default(); root.len()],
+            stack: vec![Level { title: "ROOT".into(), items: root, sel: 0, scroll: 0 }],
             modal: None,
             fx: EffectManager::default(),
             pending: None,
@@ -351,8 +368,8 @@ impl App {
             Kind::Note => None,
         };
         if let Some(mut items) = children {
-            items.push(Node::new("BACK", "previous level", "", Kind::Back));
-            items.push(Node::new("EXIT", "drop to shell", "", Kind::Exit));
+            items.push(Node::new("BACK", "up a level", "", Kind::Back));
+            items.push(Node::new("EXIT", "to shell", "", Kind::Exit));
             let sel = items.iter().position(Node::selectable).unwrap_or(0);
             self.stack.push(Level { title: node.label.clone(), items, sel, scroll: 0 });
             self.sel_t = Instant::now();
@@ -449,6 +466,25 @@ impl App {
             self.finish(o);
         } else if close {
             self.modal = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Orbit;
+    use std::f32::consts::TAU;
+
+    #[test]
+    fn focus_changes_preserve_rotation() {
+        let mut orbit = Orbit { yaw: TAU - 0.001, focus: 0.5 };
+        for active in [true, false, true] {
+            let before = orbit;
+            orbit.advance(active, 0.016);
+            let delta = (orbit.yaw - before.yaw).rem_euclid(TAU);
+            assert!(delta > 0.0 && delta < 0.018);
+            assert!((orbit.focus - before.focus).abs() < 0.15);
+            assert_eq!(orbit.focus > before.focus, active);
         }
     }
 }

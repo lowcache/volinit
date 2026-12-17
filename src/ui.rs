@@ -358,19 +358,21 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
 
     // wireframes: one raster over the tile band, a mesh inside each graphic tile
     let t = app.t();
-    let grow = ease_out(app.sel_t.elapsed().as_secs_f32() / 0.45);
-    let jobs: Vec<(Anim, Mesh, f32, f32, f32, f32)> = specs
+    let selected = app.stack[0].sel;
+    for (i, orbit) in app.orbits.iter_mut().enumerate() {
+        orbit.advance(i == selected, dt);
+    }
+    let jobs: Vec<(Anim, Mesh, f32, f32, f32)> = specs
         .iter()
         .filter(|s| matches!(s.kind, TileKind::Cat | TileKind::Open))
         .filter_map(|s| {
             let shape = if s.id.0 == 0 { app.stack[0].items[s.id.1].shape } else { app.root_shape() };
             let m = app.meshes.get(shape)?.clone();
-            let (gain, scale, spin) = match (s.kind, s.sel) {
-                (TileKind::Open, _) => (1.0, 1.0, 0.9),
-                (_, true) => (0.35 + 0.65 * grow, 0.74 + 0.26 * grow, 0.3 + 0.8 * grow),
-                _ => (0.38, 0.74, 0.22),
-            };
-            Some((app.tiles[&s.id], m, gain, scale, spin, s.id.1 as f32 * 0.9))
+            let i = if s.kind == TileKind::Open { selected } else { s.id.1 };
+            let orbit = app.orbits[i];
+            let gain = 0.38 + 0.62 * orbit.focus;
+            let scale = 0.74 + 0.26 * orbit.focus;
+            Some((app.tiles[&s.id], m, gain, scale, orbit.yaw + i as f32 * 0.9))
         })
         .collect();
     let band_y = geo.row_y.saturating_sub(1).max(body.y);
@@ -378,14 +380,14 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
     raster(buf, band, app, |s| {
         let (sw, sh) = s.size();
         let (ux, uy) = (sw / band.width as f32, sh / band.height as f32);
-        for (a, m, gain, scale, spin, ph) in &jobs {
+        for (a, m, gain, scale, yaw) in &jobs {
             let (ix, iy) = ((a.x + 1.0 - band.x as f32) * ux, (a.y + 1.0 - band.y as f32) * uy);
             let (iw, ih) = ((a.w - 2.0).max(0.0) * ux, (a.h - 2.0).max(0.0) * uy);
             if iw < 6.0 || ih < 6.0 {
                 continue;
             }
             let radius = iw.min(ih) * 0.44 * scale;
-            let view = View { yaw: t * spin + ph, pitch: 0.45 + 0.12 * (t * 0.4 + ph).sin(), cx: ix + iw / 2.0, cy: iy + ih / 2.0, radius, dist: 5.0 };
+            let view = View { yaw: *yaw, pitch: 0.45 + 0.12 * (t * 0.4 + yaw).sin(), cx: ix + iw / 2.0, cy: iy + ih / 2.0, radius, dist: 5.0 };
             s.mesh(m, view, *gain);
         }
     });
@@ -442,8 +444,14 @@ fn panel(buf: &mut Buffer, r: Rect, app: &mut App) {
 
     // breadcrumb + typed-in detail for the selection
     let crumb: Vec<String> = std::iter::once("ROOT".to_string()).chain(app.stack.iter().skip(1).map(|l| l.title.clone())).collect();
-    put(buf, body.x + 1, body.y, &crumb.join(" ▸ "), theme::dim(), body.width);
-    detail(buf, body, &geo, app);
+    let lvl = app.level();
+    let position = format!("{:02} / {:02}", lvl.sel + 1, lvl.items.len());
+    let pw = position.len() as u16;
+    put(buf, body.x + 1, body.y, &crumb.join(" ▸ "), theme::mid(), body.width - pw - 4);
+    put(buf, body.right() - pw - 1, body.y, &position, theme::mid(), pw);
+    if let Some(active) = specs.iter().find(|s| s.sel) {
+        detail(buf, body, &geo, app, active.to.x);
+    }
 
     if app.modal.is_some() {
         let m = modal(buf, r, app);
@@ -520,7 +528,7 @@ fn text_tile(buf: &mut Buffer, r: Rect, n: &Node, i: usize, sel: bool) {
     }
 }
 
-fn detail(buf: &mut Buffer, body: Rect, geo: &Geo, app: &App) {
+fn detail(buf: &mut Buffer, body: Rect, geo: &Geo, app: &App, anchor: u16) {
     let lvl = app.level();
     let Some(node) = lvl.items.get(lvl.sel) else { return };
     let y = geo.row_y + geo.th + 2;
@@ -540,14 +548,13 @@ fn detail(buf: &mut Buffer, body: Rect, geo: &Geo, app: &App) {
         Kind::Back => "RETURN TO PREVIOUS LEVEL".into(),
         Kind::Note => String::new(),
     };
-    let shown = (app.sel_t.elapsed().as_secs_f32() * 160.0) as usize;
-    let l1: String = format!("▸ {hint}").chars().take(shown).collect();
-    let l2: String = preview.chars().take(shown.saturating_sub(8)).collect();
-    let w = (l1.chars().count().max(l2.chars().count()) as u16).min(body.width - 2);
-    let anchor = app.tiles.get(&(app.stack.len() - 1, lvl.sel)).map_or(body.x as f32, |a| a.x);
-    let x = (anchor.round() as u16).clamp(body.x + 1, body.x + body.width - 1 - w);
-    put(buf, x, y, &l1, theme::mid(), w);
-    put(buf, x, y + 1, &l2, theme::dim(), w);
+    // Reserve the final width so the text never slides left as it types.
+    let title = format!("▸ {hint}");
+    let w = title.chars().count().max(preview.chars().count()).min((body.width - 2) as usize) as u16;
+    let x = anchor.clamp(body.x + 1, body.right() - 1 - w);
+    let shown = (app.sel_t.elapsed().as_secs_f32() * 160.0).min(w as f32 + 8.0) as u16;
+    put(buf, x, y, &title, theme::bold(), shown.min(w));
+    put(buf, x, y + 1, &preview, theme::mid(), shown.saturating_sub(8));
 }
 
 fn header(buf: &mut Buffer, r: Rect, app: &App) {
